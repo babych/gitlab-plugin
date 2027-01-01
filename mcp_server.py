@@ -7,6 +7,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from mcp.server.mcpserver import MCPServer
+from mcp.types import CallToolResult, TextContent
 
 APP_URI = "ui://gitlab/inbox.html"
 DEFAULT_GITLAB_URL = "https://gitlab.com"
@@ -20,8 +21,8 @@ def _get_gitlab_url() -> tuple[str | None, str | None]:
     if not raw or _PLACEHOLDER_RE.match(raw):
         return DEFAULT_GITLAB_URL, None
     parts = urllib.parse.urlsplit(raw)
-    if parts.scheme not in ("http", "https") or not parts.netloc:
-        return None, f"Invalid GITLAB_URL: {raw!r} (expected http:// or https:// URL)."
+    if parts.scheme not in ("http", "https") or not parts.netloc or parts.query or parts.fragment:
+        return None, f"Invalid GITLAB_URL: {raw!r} (expected http:// or https:// base URL without query/fragment)."
     return raw, None
 
 
@@ -42,12 +43,20 @@ def _safe_http_url(url: object) -> str:
     return ""
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirectHandler)
+
+
 def _gl_get(base_url: str, path: str, token: str):
     req = urllib.request.Request(
         f"{base_url}/api/v4{path}",
         headers={"PRIVATE-TOKEN": token, "User-Agent": "antigravity-gitlab-plugin/1.0"},
     )
-    with urllib.request.urlopen(req, timeout=8) as resp:
+    with _OPENER.open(req, timeout=8) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -78,7 +87,7 @@ def _fetch_inbox() -> dict:
     try:
         me = _gl_get(base_url, "/user", token)
         uid = me.get("id") if isinstance(me, dict) else None
-        if not isinstance(uid, int):
+        if not isinstance(uid, int) or isinstance(uid, bool):
             return {
                 "updatedAt": now,
                 "gitlabUrl": base_url,
@@ -178,7 +187,7 @@ PANE_META = {
 
 
 @mcp.tool(name="open_gitlab_inbox", title="GitLab", meta=PANE_META)
-def open_gitlab_inbox() -> dict:
+def open_gitlab_inbox() -> CallToolResult:
     """Open the GitLab MR and issue inbox panel in the side pane."""
     data = _fetch_inbox()
     summary = (
@@ -186,20 +195,20 @@ def open_gitlab_inbox() -> dict:
         if data.get("error")
         else f"MRs for review: {len(data['reviewMrs'])} | Assigned MRs: {len(data['myMrs'])} | Issues: {len(data['myIssues'])}"
     )
-    return {
-        "content": [{"type": "text", "text": summary}],
-        "structuredContent": data,
-    }
+    return CallToolResult(
+        content=[TextContent(type="text", text=summary)],
+        structured_content=data,
+    )
 
 
 @mcp.tool(name="get_gitlab_inbox", meta={"ui": {"visibility": ["app"]}})
-def get_gitlab_inbox() -> dict:
+def get_gitlab_inbox() -> CallToolResult:
     """Return open Merge Requests and Issues for the GitLab panel."""
     data = _fetch_inbox()
-    return {
-        "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
-        "structuredContent": data,
-    }
+    return CallToolResult(
+        content=[TextContent(type="text", text=json.dumps(data, ensure_ascii=False))],
+        structured_content=data,
+    )
 
 
 HTML = """<!doctype html>
