@@ -1,0 +1,12 @@
+{
+  "name": "gitlab",
+  "displayName": "GitLab",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg",
+  "description": "Generic GitLab plugin for Antigravity: live MR & issue inbox panel (MCP App) with CI status, search, and project-agnostic MR review skills.",
+  "suggestedPrompts": [
+    "Open the GitLab MR Inbox panel",
+    "Review the selected Merge Request against its linked issue",
+    "Check open issues assigned to me and their pipeline status"
+  ]
+}

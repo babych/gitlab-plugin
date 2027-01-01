@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "gitlab-inbox": {
+      "command": "python",
+      "args": [
+        "${PLUGIN_ROOT}/mcp_server.py"
+      ]
+    }
+  }
+}
