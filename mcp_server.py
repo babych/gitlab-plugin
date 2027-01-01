@@ -201,6 +201,89 @@ def open_gitlab_inbox() -> CallToolResult:
     )
 
 
+def _gl_post(base_url: str, path: str, token: str, payload: dict):
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url}/api/v4{path}",
+        data=body,
+        method="POST",
+        headers={
+            "PRIVATE-TOKEN": token,
+            "Content-Type": "application/json",
+            "User-Agent": "antigravity-gitlab-plugin/1.0",
+        },
+    )
+    with _OPENER.open(req, timeout=8) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+@mcp.tool(name="post_mr_note")
+def post_mr_note(project_id: str, mr_iid: int, body: str) -> CallToolResult:
+    """Post a general comment note to a GitLab Merge Request (call ONLY after explicit user confirmation)."""
+    base_url, url_err = _get_gitlab_url()
+    token = _get_pat()
+    if url_err or not base_url or not token:
+        err = url_err or "GITLAB_PAT is not set."
+        return CallToolResult(content=[TextContent(type="text", text=err)], structured_content={"ok": False, "error": err}, is_error=True)
+    if not body or not body.strip():
+        return CallToolResult(content=[TextContent(type="text", text="Comment body cannot be empty.")], structured_content={"ok": False, "error": "empty body"}, is_error=True)
+    proj = urllib.parse.quote(str(project_id).strip(), safe="")
+    try:
+        res = _gl_post(base_url, f"/projects/{proj}/merge_requests/{int(mr_iid)}/notes", token, {"body": body})
+        note_id = res.get("id") if isinstance(res, dict) else None
+        return CallToolResult(
+            content=[TextContent(type="text", text=f"Posted note {note_id} to MR !{mr_iid}")],
+            structured_content={"ok": True, "id": note_id, "mr_iid": int(mr_iid)},
+        )
+    except urllib.error.HTTPError as exc:
+        with exc:
+            pass
+        return CallToolResult(content=[TextContent(type="text", text=f"GitLab API HTTP {exc.code}: {exc.reason}")], structured_content={"ok": False, "error": f"HTTP {exc.code}"}, is_error=True)
+    except Exception as exc:
+        return CallToolResult(content=[TextContent(type="text", text=f"GitLab API error: {exc}")], structured_content={"ok": False, "error": str(exc)}, is_error=True)
+
+
+@mcp.tool(name="post_mr_inline_comment")
+def post_mr_inline_comment(project_id: str, mr_iid: int, file_path: str, line: int, body: str) -> CallToolResult:
+    """Post an inline discussion comment on a specific line of a GitLab MR diff (call ONLY after explicit user confirmation)."""
+    base_url, url_err = _get_gitlab_url()
+    token = _get_pat()
+    if url_err or not base_url or not token:
+        err = url_err or "GITLAB_PAT is not set."
+        return CallToolResult(content=[TextContent(type="text", text=err)], structured_content={"ok": False, "error": err}, is_error=True)
+    if not body.strip() or not file_path.strip() or int(line) <= 0:
+        return CallToolResult(content=[TextContent(type="text", text="Invalid file_path, line, or empty body.")], structured_content={"ok": False, "error": "invalid args"}, is_error=True)
+    proj = urllib.parse.quote(str(project_id).strip(), safe="")
+    try:
+        mr = _gl_get(base_url, f"/projects/{proj}/merge_requests/{int(mr_iid)}", token)
+        refs = mr.get("diff_refs") if isinstance(mr, dict) else None
+        if not isinstance(refs, dict) or not refs.get("base_sha") or not refs.get("start_sha") or not refs.get("head_sha"):
+            return CallToolResult(content=[TextContent(type="text", text="MR diff_refs are missing.")], structured_content={"ok": False, "error": "missing diff_refs"}, is_error=True)
+        payload = {
+            "body": body,
+            "position": {
+                "position_type": "text",
+                "base_sha": refs["base_sha"],
+                "start_sha": refs["start_sha"],
+                "head_sha": refs["head_sha"],
+                "new_path": file_path.strip(),
+                "new_line": int(line),
+            },
+        }
+        res = _gl_post(base_url, f"/projects/{proj}/merge_requests/{int(mr_iid)}/discussions", token, payload)
+        disc_id = res.get("id") if isinstance(res, dict) else None
+        return CallToolResult(
+            content=[TextContent(type="text", text=f"Posted inline comment {disc_id} on {file_path}:{line} (MR !{mr_iid})")],
+            structured_content={"ok": True, "id": disc_id, "file_path": file_path, "line": int(line)},
+        )
+    except urllib.error.HTTPError as exc:
+        with exc:
+            pass
+        return CallToolResult(content=[TextContent(type="text", text=f"GitLab API HTTP {exc.code}: {exc.reason}")], structured_content={"ok": False, "error": f"HTTP {exc.code}"}, is_error=True)
+    except Exception as exc:
+        return CallToolResult(content=[TextContent(type="text", text=f"GitLab API error: {exc}")], structured_content={"ok": False, "error": str(exc)}, is_error=True)
+
+
 @mcp.tool(name="get_gitlab_inbox", meta={"ui": {"visibility": ["app"]}})
 def get_gitlab_inbox() -> CallToolResult:
     """Return open Merge Requests and Issues for the GitLab panel."""
