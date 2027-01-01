@@ -21,7 +21,7 @@ def _get_gitlab_url() -> tuple[str | None, str | None]:
     if not raw or _PLACEHOLDER_RE.match(raw):
         return DEFAULT_GITLAB_URL, None
     parts = urllib.parse.urlsplit(raw)
-    if parts.scheme not in ("http", "https") or not parts.netloc or parts.query or parts.fragment:
+    if parts.scheme not in ("http", "https") or not parts.netloc or parts.query or parts.fragment or "?" in raw or "#" in raw:
         return None, f"Invalid GITLAB_URL: {raw!r} (expected http:// or https:// base URL without query/fragment)."
     return raw, None
 
