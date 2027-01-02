@@ -60,12 +60,15 @@ def _gl_get(base_url: str, path: str, token: str):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _fetch_inbox() -> dict:
+def _fetch_inbox(state: str = "opened") -> dict:
     now = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    req_state = "closed" if state == "closed" else "opened"
+    mr_state = "all" if req_state == "closed" else "opened"
     base_url, url_err = _get_gitlab_url()
     if url_err or not base_url:
         return {
             "updatedAt": now,
+            "state": req_state,
             "gitlabUrl": "",
             "error": url_err or "Invalid GITLAB_URL.",
             "reviewMrs": [],
@@ -77,6 +80,7 @@ def _fetch_inbox() -> dict:
     if not token:
         return {
             "updatedAt": now,
+            "state": req_state,
             "gitlabUrl": base_url,
             "error": "GITLAB_PAT is not set. Export GITLAB_PAT (and optionally GITLAB_URL) in your environment.",
             "reviewMrs": [],
@@ -90,15 +94,19 @@ def _fetch_inbox() -> dict:
         if not isinstance(uid, int) or isinstance(uid, bool):
             return {
                 "updatedAt": now,
+                "state": req_state,
                 "gitlabUrl": base_url,
                 "error": "GitLab API /user did not return a valid numeric user id.",
                 "reviewMrs": [],
                 "myMrs": [],
                 "myIssues": [],
             }
-        review_raw = _gl_get(base_url, f"/merge_requests?state=opened&scope=all&reviewer_id={uid}&per_page=20", token)
-        my_raw = _gl_get(base_url, f"/merge_requests?state=opened&scope=all&assignee_id={uid}&per_page=20", token)
-        issues_raw = _gl_get(base_url, f"/issues?state=opened&scope=all&assignee_id={uid}&per_page=20", token)
+        review_raw = _gl_get(base_url, f"/merge_requests?state={mr_state}&scope=all&reviewer_id={uid}&per_page=20&order_by=updated_at&sort=desc", token)
+        my_raw = _gl_get(base_url, f"/merge_requests?state={mr_state}&scope=all&assignee_id={uid}&per_page=20&order_by=updated_at&sort=desc", token)
+        if req_state == "closed":
+            review_raw = [m for m in (review_raw if isinstance(review_raw, list) else []) if isinstance(m, dict) and m.get("state") in ("closed", "merged")]
+            my_raw = [m for m in (my_raw if isinstance(my_raw, list) else []) if isinstance(m, dict) and m.get("state") in ("closed", "merged")]
+        issues_raw = _gl_get(base_url, f"/issues?state={req_state}&scope=all&assignee_id={uid}&per_page=20&order_by=updated_at&sort=desc", token)
     except urllib.error.HTTPError as exc:
         with exc:
             pass
@@ -168,6 +176,7 @@ def _fetch_inbox() -> dict:
 
     return {
         "updatedAt": now,
+        "state": req_state,
         "gitlabUrl": base_url,
         "error": None,
         "reviewMrs": fmt_mr(review_raw),
@@ -285,9 +294,9 @@ def post_mr_inline_comment(project_id: str, mr_iid: int, file_path: str, line: i
 
 
 @mcp.tool(name="get_gitlab_inbox", meta={"ui": {"visibility": ["app"]}})
-def get_gitlab_inbox() -> CallToolResult:
-    """Return open Merge Requests and Issues for the GitLab panel."""
-    data = _fetch_inbox()
+def get_gitlab_inbox(state: str = "opened") -> CallToolResult:
+    """Return open or closed/merged Merge Requests and Issues for the GitLab panel."""
+    data = _fetch_inbox(state=state)
     return CallToolResult(
         content=[TextContent(type="text", text=json.dumps(data, ensure_ascii=False))],
         structured_content=data,
@@ -357,6 +366,7 @@ HTML = """<!doctype html>
     if (el) el.innerHTML = msg ? '<div class="err">' + esc(msg) + '</div>' : '';
   }
   let activeTab = 'review';
+  let activeState = 'opened';
   let filterText = '';
   let lastData = null;
   function matchesFilter(obj) {
@@ -400,6 +410,9 @@ HTML = """<!doctype html>
     const mList = (data.myMrs || []).filter(matchesFilter);
     const iList = (data.myIssues || []).filter(matchesFilter);
     let html = '<div class="tabs">';
+    html += '<button type="button" class="tab ' + (activeState === 'opened' ? 'active' : '') + '" data-state="opened">Open</button>';
+    html += '<button type="button" class="tab ' + (activeState === 'closed' ? 'active' : '') + '" data-state="closed">Closed</button>';
+    html += '</div><div class="tabs">';
     html += '<button type="button" class="tab ' + (activeTab === 'review' ? 'active' : '') + '" data-tab="review">Reviews (' + rList.length + ')</button>';
     html += '<button type="button" class="tab ' + (activeTab === 'mine' ? 'active' : '') + '" data-tab="mine">My MRs (' + mList.length + ')</button>';
     html += '<button type="button" class="tab ' + (activeTab === 'issues' ? 'active' : '') + '" data-tab="issues">Issues (' + iList.length + ')</button>';
@@ -425,6 +438,9 @@ HTML = """<!doctype html>
       }
     }
     listRoot.innerHTML = html;
+    listRoot.querySelectorAll('button[data-state]').forEach(btn => {
+      btn.addEventListener('click', () => { activeState = btn.getAttribute('data-state'); callStatus(); });
+    });
     listRoot.querySelectorAll('button[data-tab]').forEach(btn => {
       btn.addEventListener('click', () => { activeTab = btn.getAttribute('data-tab'); renderList(lastData); });
     });
@@ -453,7 +469,7 @@ HTML = """<!doctype html>
     const btn = document.getElementById('refresh');
     if (btn) { btn.disabled = true; btn.textContent = 'Loading…'; }
     if (window._mcpApp) {
-      window._mcpApp.callTool('get_gitlab_inbox', {})
+      window._mcpApp.callTool('get_gitlab_inbox', { state: activeState })
         .then(data => { if (data) render(data); })
         .catch(err => showErr('Refresh failed: ' + err))
         .finally(() => { if (btn) { btn.disabled = false; btn.textContent = 'Refresh'; } });
